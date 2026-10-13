@@ -1,67 +1,100 @@
 #!/usr/bin/env zsh
-# Builds scrcpy and downloads scrcpy-server to send to phone.
-
-# Maulik Mistry <mistry01.com>
-# Copyright (c) 2023-2025 Maulik Mistry
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2023-2026 Maulik Mistry
 #
-# Licensed under the Apache 2.0 License. See LICENSE.txt for details.
+# Builds scrcpy and downloads scrcpy-server to send to phone.
+#
+# Author: Maulik Mistry
+# Please share support: https://www.paypal.com/paypalme/m1st0
+#                       https://venmo.com/code?user_id=3319592654995456106&created=1753283702
 
+SCRIPT_DIR="${0:A:h}"
+source "$SCRIPT_DIR/vendor/tput_shell_colorize/tput_shell_colorize.sh"
+
+# Location for adb executable
 ANDROID_SDK_ROOT="${HOME}/my_builds/android-sdk/"
+
+# Local build directory
 BUILDDIR="build"
 
-# Colors
-red="\033[0;31m"
-yellow="\033[0;33m"
-end_text="\033[0m\n"
+# Extract the server archive and install the matching server binary
+extract_server() {
+  local archive="$1"
+  local dir="$BUILDDIR/server-extract"
+  local server
 
-std_out() {
-  printf "${yellow}%s${end_text}" "$1"
-}
-
-error_out() {
-  printf "${red}%s${end_text}" "$1"
-  exit 1
-}
-
-# Extract a .tar.gz into its own directory
-extract() {
-  local file="$1"
-  local dir="${file%.*.*}"
   if ! mkdir -p "$dir"; then
-    error_out "Failed to create dir: ${dir}"
+    messenger_end "Failed to create extraction directory: $dir"
+    return 1
   fi
-  tar -xvzf "$file" -C "$dir"
+
+  if ! tar -xzf "$archive" -C "$dir"; then
+    messenger_end "Failed to extract archive: $archive"
+    return 1
+  fi
+
+  server=$(find "$dir" -type f -name scrcpy-server -print -quit)
+
+  if [[ -z "$server" ]]; then
+    messenger_end "scrcpy-server was not found in the archive."
+    return 1
+  fi
+
+  if ! sudo install -D -m 0644 "$server" \
+    /usr/local/share/scrcpy/scrcpy-server; then
+    messenger_end "Failed to install scrcpy-server."
+    return 1
+  fi
 }
 
-mkdir -p "$BUILDDIR"
-meson setup "$BUILDDIR" --buildtype=release --strip -Db_lto=true -Dprebuilt_server=scrcpy-server -Dprefix="/usr/local"
-ninja -C "$BUILDDIR" clean
-ninja -C "$BUILDDIR"
-
-# Install to /usr/local/bin and /usr/local/share/
-# scrcpy-server however never matches version, so further actions are necessary
-sudo ninja -C "$BUILDDIR" install
-
-# Obtain scrcpy-server matching version since building it does not yet succeed
-tag=$(git describe --tags)
-curl -fL --retry 3 --retry-delay 5 \
-  -A "Mozilla/5.0 (X11; rv:127.0) Gecko/20100101 Firefox/143.0" \
-  -o "scrcpy-linux-x86_64-$tag.tar.gz" \
-  "https://github.com/Genymobile/scrcpy/releases/download/$tag/scrcpy-linux-x86_64-$tag.tar.gz"
-
-if [[ -f "scrcpy-linux-x86_64-$tag.tar.gz" ]]; then
-  extract "scrcpy-linux-x86_64-$tag.tar.gz"
-else
-  error_out "The scrcpy-server not found or could not be downloaded."
+if ! mkdir -p "$BUILDDIR"; then
+  messenger_end "Failed to create build directory: $BUILDDIR"
+  exit 1
 fi
 
-# Move server into place and link
-if [[ -f "scrcpy-linux-x86_64-$tag/scrcpy-linux-x86_64-$tag/scrcpy-server" ]]; then
-  sudo cp "scrcpy-linux-x86_64-$tag/scrcpy-linux-x86_64-$tag/scrcpy-server" "/usr/local/share/scrcpy/scrcpy-server"
-else
-  error_out "The scrcpy-server binary was not found or failed to copy."
+if ! meson setup "$BUILDDIR" \
+  --buildtype=release \
+  --strip \
+  -Db_lto=true \
+  -Dprebuilt_server=scrcpy-server \
+  -Dprefix="/usr/local"; then
+  messenger_end "Meson setup failed."
+  exit 1
+fi
+
+if ! ninja -C "$BUILDDIR"; then
+  messenger_end "scrcpy build failed."
+  exit 1
+fi
+
+if ! sudo ninja -C "$BUILDDIR" install; then
+  messenger_end "scrcpy installation failed."
+  exit 1
+fi
+
+# Require an exact release tag, not a development commit.
+if ! tag=$(git describe --tags --exact-match 2>/dev/null); then
+  messenger_end "HEAD is not on an exact scrcpy release tag."
+  exit 1
+fi
+
+archive="scrcpy-linux-x86_64-${tag}.tar.gz"
+url="https://github.com/Genymobile/scrcpy/releases/download/${tag}/${archive}"
+
+if ! curl -fL --retry 3 --retry-delay 5 \
+  -o "$archive" "$url"; then
+  messenger_end "Failed to download scrcpy release: ${tag}"
+  exit 1
+fi
+
+if ! extract_server "$archive"; then
+  exit 1
 fi
 
 # Run scrcpy
-./build/app/scrcpy
+if [[ ! -x "$BUILDDIR/app/scrcpy" ]]; then
+  messenger_end "Built scrcpy executable was not found."
+  exit 1
+fi
 
+"$BUILDDIR/app/scrcpy"
